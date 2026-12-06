@@ -1,0 +1,63 @@
+#!/usr/bin/bpftrace
+/*
+ * exec_trace.bt - log every execve with its ancestry chain; flag execs from
+ * world-writable dirs and unlinks of known persistence paths.
+ *
+ * WHY bpftrace and not auditd: needs no package install (works when apt is
+ * wedged mid-incident), no kernel module, no reboot. Requires /sys/kernel/btf/vmlinux
+ * (present on Ubuntu 22.04+/6.x kernels) and the bpftrace package.
+ *
+ * Deploy:
+ *   scp exec_trace.bt root@host:/root/exec_trace.bt
+ *   # systemd unit: ExecStart=/usr/bin/bpftrace -o /var/log/exec_trace.log /root/exec_trace.bt
+ *   systemctl enable --now exec-trace
+ *
+ * Verify with a canary BEFORE trusting it (see scripts/alert_exec.sh header).
+ *
+ * Cost: ~370 KB/hour of log on a quiet 8-container host. Rotate daily via logrotate
+ * with `copytruncate` (bpftrace holds the fd open; `create` would send output to a
+ * deleted inode).
+ */
+
+BEGIN { printf("== exec_trace started %s ==\n", strftime("%H:%M:%S", nsecs)); }
+
+tracepoint:syscalls:sys_enter_execve
+{
+    $now = strftime("%Y-%m-%d %H:%M:%S", nsecs);
+    $p  = curtask->real_parent;
+    $gp = $p->real_parent;
+    $ggp = $gp->real_parent;
+
+    printf("[EXEC] %s pid=%d comm=%s\n         path=%s\n         P: %s(%d)  GP: %s(%d)  GGP: %s(%d)  uid=%d\n",
+        $now, pid, comm, str(args->filename),
+        $p->comm,  $p->pid,
+        $gp->comm, $gp->pid,
+        $ggp->comm, $ggp->pid,
+        uid);
+}
+
+/* Miner signature: exec out of a world-writable dir, or a bare ./relative path */
+tracepoint:syscalls:sys_enter_execve
+/ strncmp(str(args->filename), "/tmp/", 5) == 0
+  || strncmp(str(args->filename), "/var/tmp/", 9) == 0
+  || strncmp(str(args->filename), "/dev/shm/", 9) == 0
+  || strncmp(str(args->filename), "./", 2) == 0 /
+{
+    printf("!!!!! ALERT WRITABLE-DIR EXEC !!!!! %s\n         path=%s pid=%d uid=%d comm=%s\n         PARENT=%s(%d) GRAND=%s(%d) GREAT=%s(%d)\n",
+        strftime("%Y-%m-%d %H:%M:%S", nsecs), str(args->filename), pid, uid, comm,
+        curtask->real_parent->comm, curtask->real_parent->pid,
+        curtask->real_parent->real_parent->comm, curtask->real_parent->real_parent->pid,
+        curtask->real_parent->real_parent->real_parent->comm,
+        curtask->real_parent->real_parent->real_parent->pid);
+}
+
+/* The unlink that produces the "(deleted)" exe — catches the dropper mid-act */
+tracepoint:syscalls:sys_enter_unlinkat
+/ strncmp(str(args->pathname), "/tmp/", 5) == 0
+  || strncmp(str(args->pathname), "/etc/ld.so.preload", 18) == 0
+  || strncmp(str(args->pathname), "/etc/cron.d/", 12) == 0 /
+{
+    printf("[UNLINK] %s pid=%d comm=%s path=%s parent=%s(%d)\n",
+        strftime("%H:%M:%S", nsecs), pid, comm, str(args->pathname),
+        curtask->real_parent->comm, curtask->real_parent->pid);
+}

@@ -1,0 +1,36 @@
+# Dev local cho <name> (Odoo <ver>). Chạy: docker compose -f docker-compose.dev.yml up -d
+# Sau khi tạo file: chmod 644 odoo.dev.conf (file 600 -> container không đọc được, Odoo dùng addons_path mặc định)
+services:
+  db:
+    image: postgres:12            # khớp major PG của prod
+    environment:
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: odoo
+      POSTGRES_DB: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./dump:/dump
+  odoo:
+    image: odoo:12.0              # bản core chính thức cùng series với prod
+    depends_on: [db]
+    ports:
+      - "8094:8069"
+    volumes:
+      - ../<main_repo>:/mnt/<main_repo>
+      - ./<extra_repo>:/mnt/<extra_repo>
+      - ./odoo.dev.conf:/etc/odoo/odoo.conf
+      - filestore:/var/lib/odoo
+volumes:
+  pgdata:
+  filestore:
+
+# odoo.dev.conf:
+# [options]
+# addons_path = /usr/lib/python3/dist-packages/odoo/addons,/mnt/<extra_repo>,/mnt/<main_repo>
+# db_host = db
+# db_user = odoo
+# db_password = odoo
+# admin_passwd = admin
+# list_db = True
+# workers = 0
+# max_cron_threads = 0
