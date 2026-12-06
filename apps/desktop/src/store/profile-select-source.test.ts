@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // names one of THAT source's profiles. Routing it through the profile-only
 // path resolved the descriptor with a bare name, which the main process
 // answers against the primary — the gateway snapped back home and the pick
-// looked like it never took.
+// looked like it never took. Default on the explicit `local` source is the
+// exception: that name is also the window primary's profile key, so the
+// profile-only door would activate a remote-primary VPS.
 
 const ensureGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const ensureGatewayForAgent = vi.fn(async (_connectionId: null | string, _profile: string) => true)
@@ -18,6 +21,8 @@ const resetStarmapGraph = vi.fn()
 vi.mock('@/store/gateway', () => ({
   $gateway,
   activeGatewayConnectionId,
+  // Activation now verifies the socket's route before publishing the profile.
+  activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForProfile
@@ -27,7 +32,7 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
 const { $activeGatewayProfile, newSessionInProfile, selectProfile } = await import('./profile')
 
@@ -40,7 +45,7 @@ beforeEach(() => {
   $activeGatewayProfile.set('default')
   // resolveConnectionForAgent is best-effort; without a bridge it resolves
   // null and the previous descriptor stays, which is fine here.
-  ;(globalThis as { window?: unknown }).window = {}
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
 })
 
 describe('selectProfile', () => {
@@ -70,6 +75,15 @@ describe('selectProfile', () => {
     await vi.waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('override-profile'))
     expect(ensureGatewayForAgent).not.toHaveBeenCalled()
   })
+
+  it('keeps Default on the explicit local source instead of the window primary', async () => {
+    activeGatewayConnectionId.mockReturnValue('local')
+
+    selectProfile('default')
+
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default'))
+    expect(ensureGatewayForProfile).not.toHaveBeenCalled()
+  })
 })
 
 describe('newSessionInProfile', () => {
@@ -90,6 +104,15 @@ describe('newSessionInProfile', () => {
     await vi.waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('override-profile'))
     expect(ensureGatewayForAgent).not.toHaveBeenCalled()
   })
+
+  it('opens a Default new chat on the explicit local source, not the window primary', async () => {
+    activeGatewayConnectionId.mockReturnValue('local')
+
+    newSessionInProfile('default')
+
+    await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('local', 'default'))
+    expect(ensureGatewayForProfile).not.toHaveBeenCalled()
+  })
 })
 
 describe('selectProfile startup preference (#79886)', () => {
@@ -102,13 +125,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'local' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
   })
 
   it('remembers the selected workspace for the next Desktop launch', async () => {
@@ -167,13 +192,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'local' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
 
     selectProfile('tilly')
 
@@ -188,13 +215,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'ssh' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
 
     selectProfile('macmini-hermes')
 
